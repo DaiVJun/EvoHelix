@@ -1,0 +1,38 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: scheduler, namespace: evohelix}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: worker, namespace: evohelix}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: warm-pool, namespace: evohelix-sandboxes}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: scheduler-pool, namespace: evohelix-sandboxes}
+subjects: [{kind: ServiceAccount, name: scheduler, namespace: evohelix}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: warm-pool}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: sandbox-lease, namespace: evohelix-sandboxes}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "update", "delete", "create"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: worker-sandbox, namespace: evohelix-sandboxes}
+subjects: [{kind: ServiceAccount, name: worker, namespace: evohelix}]
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: sandbox-lease}

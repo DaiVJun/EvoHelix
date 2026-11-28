@@ -1,0 +1,9 @@
+**
+!go.mod
+!go.sum
+!api/
+!api/**
+!internal/
+!internal/**
+!cmd/
+!cmd/**

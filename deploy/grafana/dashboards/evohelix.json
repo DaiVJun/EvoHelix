@@ -1,0 +1,360 @@
+{
+  "uid": "evohelix",
+  "title": "EvoHelix",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "采集缓冲 / WAL 字节",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "evohelix_collector_buffer_bytes"
+        },
+        {
+          "refId": "B",
+          "expr": "evohelix_collector_peak_bytes"
+        },
+        {
+          "refId": "C",
+          "expr": "evohelix_collector_wal_bytes"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "采集丢弃与补投",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (priority,reason)(rate(evohelix_collector_dropped_total[1m]))"
+        },
+        {
+          "refId": "B",
+          "expr": "rate(evohelix_collector_replayed_total[1m])"
+        },
+        {
+          "refId": "C",
+          "expr": "rate(evohelix_collector_wal_dropped_total[1m])"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "消费组尚未确认的记录",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (consumergroup,topic)(kafka_consumergroup_lag)"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "模型每分钟请求与预留 Token",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(model)(increase(inference_starts_total[1m]))"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(model)(increase(inference_reserved_tokens_total[1m]))"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "模型槽位与实际 429",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "inference_inflight"
+        },
+        {
+          "refId": "B",
+          "expr": "increase(evohelix_mock_429_total[1m])"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "灰度完成数与错误率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(release,stage,cohort)(evohelix_gateway_requests_total)"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(release,stage,cohort)(rate(evohelix_gateway_failed_requests_total[30s])) / sum by(release,stage,cohort)(rate(evohelix_gateway_requests_total[30s]))"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "灰度请求 P99（ms）",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99,sum by(le,release,stage,cohort)(rate(evohelix_gateway_latency_ms_bucket[30s])))"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "发布版本与当前比例",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "evohelix_canary_ratio"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Gateway TTFT P99 (ms)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by(le,release,stage,version,cohort)(rate(evohelix_gateway_ttft_ms_bucket[1m])))"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Replay Proxy Tier Rate",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(mode,tier)(rate(evohelix_proxy_requests_total[1m]))"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Replay Proxy P99 (ms)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by(le,mode,tier)(rate(evohelix_proxy_latency_ms_bucket[1m])))"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Inference Queue Wait P95 (ms)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by(le,model,lane,size_bucket)(rate(inference_queue_wait_ms_bucket[1m])))"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Scheduler Fencing / Lease Reclaims",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(op)(rate(evohelix_scheduler_fencing_rejected_total[1m]))"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by(reason)(rate(evohelix_scheduler_lease_reclaimed_total[1m]))"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Sandbox Pod States",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 42,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by(state)(evohelix_sandbox_pods)"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Sandbox Acquire P99 (ms)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "evohelix-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by(le,mode,waited)(rate(evohelix_sandbox_acquire_ms_bucket[1m])))"
+        }
+      ]
+    }
+  ]
+}

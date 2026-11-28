@@ -1,0 +1,164 @@
+# Add to the local middleware stack with -f deploy/apps.yml.
+x-env: &runtime
+  PG_URL: postgres://evohelix:evohelix@postgres:5432/evohelix?sslmode=disable
+  REDIS_ADDR: redis:6379
+  ETCD_ENDPOINTS: etcd:2379
+  KAFKA_BROKERS: kafka:9092
+  MINIO_ADDR: minio:9000
+  CK_URL: http://clickhouse:8123
+  MODEL_BASE_URL: http://mock-llm:8080/v1
+  TOOL_BASE_URL: http://demo-tools:8083
+  REPLAY_PROXY_URL: http://replay-proxy:8084
+  TOOLS_URL: http://demo-tools:8083
+  PROMETHEUS_URL: http://prometheus:9090
+  CONTROLLER_URL: http://canary-controller:8088
+  GATEWAY_INSTANCES: gateway,gateway-b
+x-dependencies: &dependencies
+  postgres-init: {condition: service_completed_successfully}
+  kafka-init: {condition: service_completed_successfully}
+  clickhouse-init: {condition: service_completed_successfully}
+  minio-init: {condition: service_completed_successfully}
+  etcd: {condition: service_started}
+  mock-llm: {condition: service_started}
+
+services:
+  demo-tools:
+    image: evohelix/demo-tools:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: demo-tools}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+    ports: ["8083:8083"]
+
+  replay-proxy:
+    image: evohelix/replay-proxy:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: replay-proxy}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+    ports: ["8084:8084"]
+
+  trace-ingester:
+    image: evohelix/trace-ingester:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: trace-ingester}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+
+  scheduler: &scheduler
+    image: evohelix/scheduler:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: scheduler}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+    ports: ["8081:8081"]
+
+  scheduler-peer:
+    <<: *scheduler
+    ports: []
+
+  worker:
+    image: evohelix/worker:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: worker}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+    deploy: {replicas: 2}
+    stop_grace_period: 40s
+
+  model-consumer:
+    image: evohelix/model-consumer:local
+    env_file: ./model-quotas.env
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: model-consumer}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+    ports: ["8087:8087"]
+
+  canary-controller:
+    image: evohelix/canary-controller:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: canary-controller}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+    ports: ["8088:8088"]
+
+  gateway:
+    image: evohelix/gateway:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: gateway}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+      ROUTING_ENABLED: "1"
+      GATEWAY_ID: gateway
+      WAL_DIR: /var/evohelix/wal
+      STABLE_SNAPSHOT: /var/evohelix/stable.json
+    volumes: [gateway-data:/var/evohelix]
+    ports: ["8080:8080"]
+
+  gateway-b:
+    image: evohelix/gateway:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args: {COMMAND: gateway}
+    restart: on-failure
+    depends_on: *dependencies
+    environment:
+      <<: *runtime
+      ROUTING_ENABLED: "1"
+      GATEWAY_ID: gateway-b
+      WAL_DIR: /var/evohelix/wal
+      STABLE_SNAPSHOT: /var/evohelix/stable.json
+    volumes: [gateway-b-data:/var/evohelix]
+    ports: ["8089:8080"]
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.8.0
+    command: ["--kafka.server=kafka:9092"]
+    depends_on: {kafka-init: {condition: service_completed_successfully}}
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    ports: ["3000:3000"]
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards/evohelix.json:/var/lib/grafana/dashboards/evohelix.json:ro
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  gateway-data:
+  gateway-b-data:
+  grafana-data:

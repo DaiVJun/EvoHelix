@@ -1,0 +1,20 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sandbox-egress
+  namespace: evohelix-sandboxes
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress: []
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: sandbox-resources
+  namespace: evohelix-sandboxes
+spec:
+  limits:
+    - type: Container
+      defaultRequest: {cpu: 50m, memory: 32Mi}
+      default: {cpu: 500m, memory: 128Mi}

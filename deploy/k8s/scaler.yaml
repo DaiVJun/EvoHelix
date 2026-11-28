@@ -1,0 +1,29 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata: {name: eval-workers, namespace: evohelix}
+spec:
+  scaleTargetRef: {name: eval-worker, envSourceContainerName: worker}
+  minReplicaCount: 0
+  maxReplicaCount: 8
+  pollingInterval: 5
+  cooldownPeriod: 30
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown: {stabilizationWindowSeconds: 30}
+  triggers:
+    - type: postgresql
+      metadata:
+        connectionFromEnv: PG_URL
+        query: SELECT count(*) FROM eval_tasks WHERE status IN ('PENDING','RUNNING')
+        targetQueryValue: "4"
+        activationTargetQueryValue: "0"
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.evohelix.svc.cluster.local:9092
+        consumerGroup: eval-workers
+        topic: llm.reply.events
+        partitionLimitation: "2,3"
+        offsetResetPolicy: earliest
+        lagThreshold: "4"
+        activationLagThreshold: "0"
