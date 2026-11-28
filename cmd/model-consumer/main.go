@@ -1,0 +1,67 @@
+// model-consumer runs physically isolated per-model pull consumers with 9:1 fair slots
+// and distributed Redis Lua RPM/TPM token buckets.
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/Tsubaki-01/EvoHelix/internal/inference"
+	"github.com/Tsubaki-01/EvoHelix/internal/model"
+	"github.com/Tsubaki-01/EvoHelix/internal/platform"
+	"github.com/Tsubaki-01/EvoHelix/internal/storage"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"golang.org/x/sync/errgroup"
+)
+
+func main() {
+	models, err := model.LoadRegistryFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+	cache := storage.OpenRedis(storage.RedisConfigFromEnv())
+	defer cache.Close()
+
+	bus, err := inference.Open(platform.KafkaBrokers(), cache, models)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer bus.Close()
+
+	totalSlots, err := platform.EnvInt("MODEL_TOTAL_SLOTS", 100)
+	if err != nil {
+		log.Fatal(err)
+	}
+	onlineMax, err := platform.EnvInt("MODEL_ONLINE_MAX_SLOTS", 90)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	consumer := inference.NewConsumer(bus, models, inference.SlotConfig{
+		TotalSlots:     totalSlots,
+		OnlineMaxSlots: onlineMax,
+		OnlineWeight:   9,
+		EvalWeight:     1,
+	})
+	promReg := prometheus.NewRegistry()
+	consumer.RegisterMetrics(promReg)
+
+	root, stop := platform.Signal()
+	defer stop()
+
+	group, ctx := errgroup.WithContext(root)
+	group.Go(func() error { return consumer.Run(ctx) })
+
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.HandlerFor(promReg, promhttp.HandlerOpts{}))
+	group.Go(func() error {
+		return platform.ServeContext(ctx, platform.Env("MODEL_CONSUMER_ADDR", ":8087"), mux)
+	})
+
+	if err := group.Wait(); err != nil && !errors.Is(err, context.Canceled) {
+		log.Fatal(err)
+	}
+}
