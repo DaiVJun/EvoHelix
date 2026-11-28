@@ -1,0 +1,357 @@
+package release
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Tsubaki-01/EvoHelix/internal/configcenter"
+	"github.com/Tsubaki-01/EvoHelix/internal/gateway"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const (
+	routeOwnershipLockID = 381770
+
+	releaseColumns = `
+		release_id, parent_version, config_version, dataset_version, primary_metric,
+		status, baseline_job_id, candidate_job_id, canary_ratio, generation,
+		applied_revision, started_at, checked_at, slow_hits, options, gateway_instances`
+)
+
+type releaseStore struct {
+	db *pgxpool.Pool
+}
+
+func scanRelease(row pgx.Row) (Release, error) {
+	var r Release
+	err := row.Scan(
+		&r.ID, &r.Parent, &r.Candidate, &r.Dataset, &r.Primary,
+		&r.Status, &r.BaselineJob, &r.CandidateJob, &r.Ratio, &r.Generation,
+		&r.Revision, &r.Started, &r.Checked, &r.Hits, &r.Options, &r.Participants,
+	)
+	return r, err
+}
+
+func (s releaseStore) createReleaseWithJobs(ctx context.Context, dataset, parent, candidate, metric string, caseCount int, opts Options, instances []string) (string, error) {
+	releaseID := uuid.NewString()
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		baseJobID := uuid.NewString()
+		candJobID := uuid.NewString()
+		for _, pair := range []struct{ id, ver string }{{baseJobID, parent}, {candJobID, candidate}} {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO eval_jobs (job_id, dataset_version, config_version, case_count) VALUES ($1, $2, $3, $4)`,
+				pair.id, dataset, pair.ver, caseCount); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO config_releases (
+				release_id, parent_version, config_version, dataset_version, primary_metric,
+				status, baseline_job_id, candidate_job_id, options, gateway_instances
+			) VALUES ($1, $2, $3, $4, $5, 'GATE_PENDING', $6, $7, $8, $9)`,
+			releaseID, parent, candidate, dataset, metric, baseJobID, candJobID, opts, instances)
+		return err
+	})
+	return releaseID, err
+}
+
+func (s releaseStore) loadJobResults(ctx context.Context, tx pgx.Tx, jobID string) ([]Result, map[string]int, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT case_id, passed, execution_error, token_usage, tool_call_count, tool_error_count,
+		       latency_ms, sources, judge_required, judge_score
+		FROM eval_results
+		WHERE job_id = $1`, jobID)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+
+	var out []Result
+	sources := make(map[string]int)
+	for rows.Next() {
+		var r Result
+		var rowSources map[string]int
+		if err := rows.Scan(&r.ID, &r.Passed, &r.Error, &r.Tokens, &r.Calls, &r.Errors, &r.Latency, &rowSources, &r.JudgeRequired, &r.JudgeScore); err != nil {
+			return nil, nil, err
+		}
+		for k, v := range rowSources {
+			sources[k] += v
+		}
+		out = append(out, r)
+	}
+	return out, sources, rows.Err()
+}
+
+func (s releaseStore) listActiveReleases(ctx context.Context) ([]Release, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT `+releaseColumns+`
+		FROM config_releases
+		WHERE status IN ('READY_FOR_CANARY', 'CANARY', 'ACTIVATING', 'ROLLING_BACK')
+		ORDER BY (status <> 'READY_FOR_CANARY') DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Release
+	for rows.Next() {
+		rel, err := scanRelease(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, rel)
+	}
+	return out, rows.Err()
+}
+
+func (s releaseStore) getRelease(ctx context.Context, id string) (Release, error) {
+	return scanRelease(s.db.QueryRow(ctx, `SELECT `+releaseColumns+` FROM config_releases WHERE release_id = $1`, id))
+}
+
+// checkConvergence verifies whether every participating gateway has installed
+// rel.Generation's etcd revision. Once all gateways confirm, CANARY starts its
+// observation clock, and ACTIVATING/ROLLING_BACK transition to ACTIVE/ROLLED_BACK.
+func (s releaseStore) checkConvergence(ctx context.Context, rel *Release) (appliedAt time.Time, err error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var targetRev int64
+		if err := tx.QueryRow(ctx,
+			`SELECT applied_at, revision FROM release_history WHERE generation = $1`,
+			rel.Generation).Scan(&appliedAt, &targetRev); err != nil {
+			return err
+		}
+
+		var confirmedCount int
+		var maxChangedAt *time.Time
+		if err := tx.QueryRow(ctx, `
+			SELECT count(instance), max(changed_at)
+			FROM gateway_current_route
+			WHERE revision = $1 AND instance = ANY($2)`,
+			targetRev, rel.Participants).Scan(&confirmedCount, &maxChangedAt); err != nil {
+			return err
+		}
+
+		var readyAt *time.Time
+		if confirmedCount > 0 && confirmedCount == len(rel.Participants) && maxChangedAt != nil {
+			t := appliedAt
+			if maxChangedAt.After(t) {
+				t = *maxChangedAt
+			}
+			readyAt = &t
+		}
+		rel.Started = readyAt
+
+		nextStatus := rel.Status
+		if readyAt != nil {
+			switch rel.Status {
+			case "ACTIVATING":
+				nextStatus = "ACTIVE"
+			case "ROLLING_BACK":
+				nextStatus = "ROLLED_BACK"
+			}
+		}
+
+		if _, err := tx.Exec(ctx, `
+			UPDATE config_releases
+			SET started_at = $2, status = $3, gateway_instances = coalesce(gateway_instances, $4)
+			WHERE generation = $1 AND status IN ('CANARY', 'ACTIVATING', 'ROLLING_BACK')`,
+			rel.Generation, readyAt, nextStatus, rel.Participants); err != nil {
+			return err
+		}
+		rel.Status = nextStatus
+
+		if readyAt != nil {
+			_, err = tx.Exec(ctx,
+				`UPDATE release_history SET confirmed_at = $2 WHERE generation = $1 AND confirmed_at IS NULL`,
+				rel.Generation, *readyAt)
+		}
+		return err
+	})
+	return appliedAt, err
+}
+
+func (s releaseStore) recordDecision(
+	ctx context.Context,
+	rel Release,
+	currentStable string,
+	rollback bool,
+	reason string,
+	obs Observation,
+	defaultInstances []string,
+) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, routeOwnershipLockID); err != nil {
+			return err
+		}
+
+		var busy bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM release_history WHERE revision IS NULL)
+			    OR EXISTS(SELECT 1 FROM config_releases WHERE status IN ('CANARY', 'ACTIVATING', 'ROLLING_BACK') AND release_id <> $1)`,
+			rel.ID).Scan(&busy); err != nil || busy {
+			return err
+		}
+
+		if currentStable != rel.Parent {
+			if rel.Status == "READY_FOR_CANARY" {
+				_, err := tx.Exec(ctx,
+					`UPDATE config_releases SET status = 'SUPERSEDED', status_reason = $2 WHERE release_id = $1 AND status = 'READY_FOR_CANARY'`,
+					rel.ID, fmt.Sprintf("parent %s replaced by %s", rel.Parent, currentStable))
+				return err
+			}
+			return fmt.Errorf("parent %s is no longer stable (%s)", rel.Parent, currentStable)
+		}
+
+		// Before advancing an active CANARY tier, re-verify no gateway fell behind and no slow hit is pending.
+		if !rollback && rel.Status == "CANARY" {
+			var drifted bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS(
+					SELECT 1
+					FROM unnest(coalesce($1::text[], $2::text[])) AS participant
+					LEFT JOIN gateway_current_route g ON g.instance = participant
+					WHERE g.revision IS DISTINCT FROM $3 OR g.changed_at > $4
+				)`, rel.Participants, defaultInstances, rel.Revision, rel.Started).Scan(&drifted); err != nil || drifted {
+				return err
+			}
+		}
+
+		nextRatio := nextStage(rel.Ratio)
+		nextStatus := "CANARY"
+		route := configcenter.Route{Release: rel.ID, Stable: rel.Parent, Candidate: rel.Candidate, Ratio: nextRatio}
+		if rollback {
+			nextStatus = "ROLLING_BACK"
+			nextRatio = 0
+			route.Candidate = ""
+			route.Ratio = 0
+		} else if nextRatio == 100 {
+			nextStatus = "ACTIVATING"
+			route.Stable = rel.Candidate
+			route.Candidate = ""
+			route.Ratio = 0
+		}
+
+		if err := tx.QueryRow(ctx, `SELECT nextval('route_generations')`).Scan(&route.Generation); err != nil {
+			return err
+		}
+
+		var rollbackReason *string
+		if rollback {
+			rollbackReason = &reason
+		}
+		cmd, err := tx.Exec(ctx, `
+			UPDATE config_releases
+			SET status           = $2,
+			    canary_ratio     = $3,
+			    generation       = $4,
+			    rollback_reason  = $5,
+			    applied_revision = NULL,
+			    started_at       = NULL,
+			    slow_hits        = 0,
+			    checked_at       = NULL,
+			    gateway_instances = coalesce(gateway_instances, $9)
+			WHERE release_id = $1 AND status = $6 AND generation = $7 AND canary_ratio = $8
+			  AND ($10 OR slow_hits = 0)`,
+			rel.ID, nextStatus, nextRatio, route.Generation, rollbackReason,
+			rel.Status, rel.Generation, rel.Ratio, defaultInstances, rollback)
+		if err != nil || cmd.RowsAffected() == 0 {
+			return err
+		}
+
+		_, err = tx.Exec(ctx,
+			`INSERT INTO release_history (generation, release_id, target, reason, observations) VALUES ($1, $2, $3, $4, $5)`,
+			route.Generation, rel.ID, route, reason, obs)
+		return err
+	})
+}
+
+func (s releaseStore) nextPendingRoute(ctx context.Context) (*configcenter.Route, error) {
+	var route configcenter.Route
+	err := s.db.QueryRow(ctx, `SELECT target FROM release_history WHERE revision IS NULL ORDER BY generation LIMIT 1`).Scan(&route)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return &route, err
+}
+
+func (s releaseStore) markRouteApplied(ctx context.Context, generation, revision int64) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		cmd, err := tx.Exec(ctx,
+			`UPDATE release_history SET applied_at = clock_timestamp(), revision = $2 WHERE generation = $1 AND revision IS NULL`,
+			generation, revision)
+		if err != nil || cmd.RowsAffected() == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE config_releases SET applied_revision = $2 WHERE generation = $1`, generation, revision)
+		return err
+	})
+}
+
+func (s releaseStore) updateSlowCheck(ctx context.Context, rel Release, hits int, checkedAt time.Time) (bool, error) {
+	cmd, err := s.db.Exec(ctx, `
+		UPDATE config_releases
+		SET slow_hits = $2, checked_at = $3
+		WHERE release_id = $1 AND generation = $4 AND checked_at IS NOT DISTINCT FROM $5`,
+		rel.ID, hits, checkedAt, rel.Generation, rel.Checked)
+	return cmd.RowsAffected() == 1, err
+}
+
+func (s releaseStore) hasConsecutiveFatalBuckets(ctx context.Context, releaseID string, stage int, startSec int64, participants []string) (bool, error) {
+	var hit bool
+	err := s.db.QueryRow(ctx, `
+		SELECT count(*) = 3 FROM (
+			SELECT unix_second
+			FROM gateway_seconds
+			WHERE release_id = $1
+			  AND stage = $2
+			  AND unix_second BETWEEN $3 AND $3 + 2
+			  AND instance = ANY($4)
+			GROUP BY unix_second
+			HAVING count(*) = $5
+			   AND sum(completed) >= $6
+			   AND sum(failed) * 5 > sum(completed)
+		) buckets`,
+		releaseID, stage, startSec, participants, len(participants), fastMinSamplesPerS).Scan(&hit)
+	return hit, err
+}
+
+func (s releaseStore) stageSampleCount(ctx context.Context, releaseID string, stage int, participants []string, afterUnix int64) (int64, error) {
+	var total int64
+	err := s.db.QueryRow(ctx, `
+		SELECT coalesce(sum(completed), 0)
+		FROM gateway_seconds
+		WHERE release_id = $1 AND stage = $2 AND instance = ANY($3) AND unix_second > $4`,
+		releaseID, stage, participants, afterUnix).Scan(&total)
+	return total, err
+}
+
+func (s releaseStore) ingestGatewayReport(ctx context.Context, report gateway.Report) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		for _, row := range report.Rows {
+			if row.Cohort != "candidate" || row.Release == "" {
+				continue
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO gateway_seconds (instance, release_id, stage, unix_second, completed, failed)
+				VALUES ($1, $2, $3, $4, $5, $6)
+				ON CONFLICT DO NOTHING`,
+				report.Instance, row.Release, row.Stage, row.Unix, row.Completed, row.Failed); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO gateway_current_route (instance, incarnation, revision)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (instance) DO UPDATE
+			SET incarnation = excluded.incarnation,
+			    revision    = excluded.revision,
+			    changed_at  = clock_timestamp()
+			WHERE (gateway_current_route.incarnation, gateway_current_route.revision)
+			   <> (excluded.incarnation, excluded.revision)`,
+			report.Instance, report.Incarnation, report.Revision)
+		return err
+	})
+}
