@@ -1,0 +1,127 @@
+# Kubernetes & KEDA Installation Guide
+
+This guide explains how to deploy EvoHelix's **sandboxed evaluation plane** (`scheduler`, KEDA-autoscaled `eval-worker`, and the hardened `evohelix-sandboxes` Warm Pod Pool) on **K3s** or any standard Kubernetes `1.30+` cluster with **KEDA `v2.16+`**.
+
+---
+
+## Architecture of the K8s Deployment
+
+The manifests under `deploy/k8s/` establish strict namespace, RBAC, and network boundaries:
+
+| File | Resource(s) | Purpose |
+| :--- | :--- | :--- |
+| `deploy/k8s/namespaces.yaml` | `Namespace/evohelix`, `Namespace/evohelix-sandboxes` | Separates control/worker workloads from untrusted code-execution pods |
+| `deploy/k8s/access.yaml` | `ServiceAccount`, `Role`, `RoleBinding` | Least-privilege RBAC: `scheduler` (`warm-pool`: `get/list/watch/create/delete` pods), `worker` (`sandbox-lease`: adds `update` + `pods/exec`) |
+| `deploy/k8s/sandbox-policy.yaml` | `NetworkPolicy/sandbox-egress`, `LimitRange/sandbox-resources` | Blocks **all** pod egress (`egress: []`) and enforces container limits (`50m/32Mi` request, `500m/128Mi` limit) in `evohelix-sandboxes` |
+| `deploy/k8s/evaluation.yaml` | `ConfigMap/eval-services`, `Deployment/scheduler`, `Service/scheduler`, `Deployment/eval-worker` | Runs `scheduler` (`replicas: 1`) and `eval-worker` (`replicas: 0`, `terminationGracePeriodSeconds: 35`, `preStop: kill -TERM 1`) with `SANDBOX_ENABLED=1` |
+| `deploy/k8s/scaler.yaml` | `ScaledObject/eval-workers` | KEDA `0 → 8 → 0` autoscaling triggered by PostgreSQL (`PENDING`/`RUNNING` count) AND Kafka (`llm.reply.events` partitions `2,3` lag) |
+| `deploy/k8s/apply.py` | Python helper | Binds running Compose middleware IPs (`postgres`, `kafka`, `etcd`, `minio`, `redis`, `replay-proxy`) into `evohelix` Service/Endpoints and applies all manifests |
+
+---
+
+## Prerequisites
+
+- A Kubernetes cluster (tested with single-node **K3s `v1.32.4-k3s1`** / **k3d**) with a NetworkPolicy-enforcing CNI (K3s includes `kube-router` / Flannel network policy enforcement out of the box)
+- `kubectl` configured against your target cluster
+- **KEDA `v2.16.1+`** installed in namespace `keda` (`keda-operator`, `keda-metrics-apiserver`, `keda-admission` Running)
+- Docker (for building local service and sandbox images)
+
+### Install KEDA (If Not Already Installed)
+
+```bash
+kubectl apply --server-side -f https://github.com/kedacore/keda/releases/download/v2.16.1/keda-2.16.1.yaml
+kubectl -n keda rollout status deploy/keda-operator
+kubectl -n keda rollout status deploy/keda-metrics-apiserver
+```
+
+---
+
+## Step 1: Build & Load Images
+
+Build the Go evaluation images (`scheduler`, `worker`) and the Python code sandbox image (`evohelix/sandbox:local`):
+
+```bash
+# Build scheduler & worker images
+docker build -f deploy/Dockerfile --build-arg COMMAND=scheduler -t evohelix/scheduler:local .
+docker build -f deploy/Dockerfile --build-arg COMMAND=worker    -t evohelix/worker:local .
+
+# Build hardened non-root Python 3.12 sandbox image (UID 1000)
+docker build -t evohelix/sandbox:local deploy/k8s/sandbox
+```
+
+### Importing Local Images into K3s / k3d
+
+Because `deploy/k8s/evaluation.yaml` and `internal/sandbox/pool.go` set `ImagePullPolicy: IfNotPresent`, import local images into your cluster's containerd runtime (or push them to a private registry and update `image:` / `SANDBOX_IMAGE`):
+
+```bash
+# If using k3d (replace <cluster-name> with your cluster name):
+k3d image import evohelix/scheduler:local evohelix/worker:local evohelix/sandbox:local -c <cluster-name>
+
+# If using native K3s on Linux:
+docker save evohelix/scheduler:local evohelix/worker:local evohelix/sandbox:local | sudo k3s ctr images import -
+```
+
+---
+
+## Step 2: Deploy to Kubernetes
+
+### Option A: Hybrid Local Setup (K3s + Compose Middleware)
+
+If PostgreSQL, Kafka, etcd, MinIO, Redis, and `replay-proxy` are already running in Docker Compose (attached to `evohelix_default`), run `deploy/k8s/apply.py` from the repository root. It inspects container IPs on `evohelix_default`, creates matching headless `Service`/`Endpoints` in namespace `evohelix` (plus an `ExternalName` service for `kafka` in namespace `keda`), and applies all manifests in order:
+
+```bash
+# Stop Compose scheduler/worker replicas first to avoid double-consuming with K8s
+docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml stop scheduler scheduler-peer worker
+
+# Bind Compose middleware IPs into K3s and apply all manifests
+python deploy/k8s/apply.py
+```
+
+### Option B: Standalone Production Cluster
+
+For a full Kubernetes deployment backed by managed PostgreSQL, Kafka, Redis, etcd, and MinIO:
+
+1. Update `ConfigMap/eval-services` in `deploy/k8s/evaluation.yaml` (or replace sensitive fields with a Kubernetes `Secret`) with your cluster endpoints, credentials, and optional `MODELS_CONFIG`.
+2. Update `triggers[1].metadata.bootstrapServers` in `deploy/k8s/scaler.yaml` to match your Kafka bootstrap address.
+3. Apply the manifests directly:
+
+```bash
+kubectl apply -f deploy/k8s/namespaces.yaml
+kubectl apply -f deploy/k8s/access.yaml
+kubectl apply -f deploy/k8s/sandbox-policy.yaml
+kubectl apply -f deploy/k8s/evaluation.yaml
+kubectl apply -f deploy/k8s/scaler.yaml
+```
+
+---
+
+## Step 3: Verify Deployment, Warm Pool & Scale-to-Zero
+
+1. **Check `scheduler` and warm sandbox pods:**
+
+```bash
+kubectl -n evohelix get deploy,pods
+kubectl -n evohelix-sandboxes get pods -l app=evohelix-sandbox
+```
+
+Within a few seconds, `scheduler` acquires etcd leadership (`/evohelix/scheduler/leader`) and reconciles `SANDBOX_CAPACITY` (`4`) pre-warmed `eval-*` pods in `evohelix-sandboxes` to `Running (1/1 Ready)`.
+
+2. **Verify KEDA `ScaledObject` readiness:**
+
+```bash
+kubectl -n evohelix get scaledobject eval-workers
+kubectl -n evohelix describe scaledobject eval-workers
+```
+
+When idle, `eval-worker` sits at `0` replicas (`minReplicaCount: 0`). Submitting an evaluation job with `code` assertions wakes `eval-worker` within ~3–5 seconds via either the PostgreSQL trigger (`PENDING`/`RUNNING` rows) or the Kafka trigger (`llm.reply.events` partitions `2,3` lag), runs each untrusted script inside a freshly leased one-shot sandbox pod, deletes the pod immediately on completion, and scales `eval-worker` back to `0` after the 30-second cooldown window.
+
+---
+
+## Production Hardening Checklist
+
+Before exposing EvoHelix to production workloads, review these operational controls:
+
+- **Secrets & TLS**: Replace plaintext credentials in `ConfigMap/eval-services` with Kubernetes `Secret` objects, enable TLS on PostgreSQL (`sslmode=require`), Kafka, etcd, Redis, and MinIO, and authenticate internal HTTP APIs via ingress / service mesh mTLS.
+- **Stronger Sandbox Runtime (Optional)**: `deploy/k8s/sandbox-policy.yaml` and `internal/sandbox/pool.go` enforce UID `1000`, read-only rootfs, dropped `ALL` Linux capabilities, `RuntimeDefault` seccomp, `64 MiB` `/tmp` `emptyDir`, `128 MiB / 500m` `LimitRange`, and zero egress. For multi-tenant untrusted code, pair this namespace with a microVM / kernel-isolated `RuntimeClass` (e.g., gVisor `runsc` or Kata Containers).
+- **Multi-Replica Scheduler HA**: Increase `Deployment/scheduler` to `replicas: 2` for sub-6s leader failover via etcd election.
+- **Graceful Worker Termination**: Keep `terminationGracePeriodSeconds >= 35` so `eval-worker` finishes its 20-second in-flight step drain and 4-second PG lease release cleanly during KEDA scale-down or rolling deploys.

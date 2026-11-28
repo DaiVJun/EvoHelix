@@ -1,0 +1,67 @@
+name: Bug Report
+description: Report a reproducible bug, regression, or unexpected failure in EvoHelix.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve EvoHelix! Please search existing issues before filing a new one.
+        For security vulnerabilities, do **not** open a public issue — follow `SECURITY.md`.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      description: Which subsystem is primarily affected?
+      options:
+        - Gateway & Collector (cmd/gateway, internal/collector, internal/configcenter)
+        - Replay Proxy (cmd/replay-proxy, internal/proxy)
+        - Scheduler & Eval Worker (cmd/scheduler, cmd/worker, internal/scheduler, internal/engine)
+        - Inference Bus & Model Consumer (cmd/model-consumer, internal/inference, internal/model)
+        - K8s Sandbox Pool & KEDA (internal/sandbox, deploy/k8s)
+        - Canary Controller & Evolution (cmd/canary-controller, internal/release, internal/evolution)
+        - Trace Ingester & Observability (cmd/trace-ingester, Prometheus/Grafana)
+        - Benchmarks / Deployment / Docs (bench/, deploy/, docs/)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the Bug
+      description: A clear and concise summary of what happened and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Exact commands, API requests, or benchmark suite invocations to reproduce the issue.
+      placeholder: |
+        1. Start stack with `docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml up -d`
+        2. Run `...`
+        3. Observe error `...`
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Metrics, or Stack Trace
+      description: Paste relevant structured JSON logs, Prometheus outputs, or `bench/results/` excerpts.
+      render: text
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Go version, Docker/K3s version, and commit SHA.
+      placeholder: |
+        - OS: Linux / macOS / Windows (WSL2)
+        - Go version:
+        - Docker / K3s version:
+        - Commit SHA:
+    validations:
+      required: true

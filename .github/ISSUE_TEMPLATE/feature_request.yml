@@ -1,0 +1,50 @@
+name: Feature Request
+description: Propose a new capability, architecture enhancement, or benchmark scenario.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Target Subsystem
+      options:
+        - Gateway & Collector
+        - Replay Proxy
+        - Scheduler & Eval Worker
+        - Inference Bus & Model Consumer
+        - K8s Sandbox Pool & KEDA
+        - Canary Controller & Evolution
+        - Observability & Benchmarks
+        - Documentation & Tooling
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What operational or architectural problem does this solve? Why do existing mechanisms fall short?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Describe the proposed API, configuration, state-machine change, or behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered & Trade-offs
+      description: What alternative designs did you consider? Does this require an ADR under `docs/architecture/adr/`?
+
+  - type: checkboxes
+    id: compatibility
+    attributes:
+      label: Compatibility & Impact
+      options:
+        - label: This change is backwards-compatible with existing PostgreSQL/ClickHouse schemas and etcd keys
+        - label: I am willing to submit a PR (and ADR if applicable) for this feature

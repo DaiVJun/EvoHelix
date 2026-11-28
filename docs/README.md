@@ -1,0 +1,47 @@
+# EvoHelix Documentation
+
+Welcome to the **EvoHelix** documentation portal. Documentation is organized following the [Diataxis](https://diataxis.fr/) framework so you can jump straight to the right level of detail—whether you are running EvoHelix for the first time, tuning production parameters, studying system design trade-offs, or looking up exact APIs and metrics.
+
+## Documentation Map
+
+### 1. Getting Started (Tutorials)
+
+*Learning-oriented walkthroughs to take you from zero to a running platform.*
+
+- [**Quickstart Guide**](./getting-started/quickstart.md) — Start the full local Docker Compose stack and run an end-to-end flow: SSE request → ClickHouse trace → tool recording & sealing → deterministic replay evaluation → canary release.
+- [**Kubernetes & KEDA Installation**](./getting-started/installation.md) — Deploy the hardened `evohelix-sandboxes` Warm Pod Pool, RBAC/NetworkPolicy guardrails, and KEDA `0→N→0` autoscaled evaluation workers on K3s or Kubernetes.
+
+### 2. Guides (How-To)
+
+*Task-oriented manuals for configuring, tuning, and operating EvoHelix.*
+
+- [**Configuration & Tuning Guide**](./guides/configuration.md) — Service-by-service environment variables, real OpenAI/vLLM provider setup (`MODELS_CONFIG`), replay proxy policies (`TOOL_POLICIES_FILE`), and memory/fairness/canary tuning.
+- [**Troubleshooting Runbook**](./guides/troubleshooting.md) — Concrete diagnosis and recovery steps for Windows reserved ports, etcd compaction (`ErrCompacted`), Kafka outages & WAL replay, fencing rejections, upstream HTTP 429s, and sandbox pod failures.
+
+### 3. Architecture (Explanation)
+
+*Understanding-oriented deep dives into how EvoHelix works and why key choices were made.*
+
+- [**System Architecture Overview**](./architecture/overview.md) — End-to-end topology, the 6 core subsystems, PostgreSQL/ClickHouse/Kafka/Redis/etcd/MinIO storage boundaries, state machines, and W3C Trace Context propagation.
+- [**Architecture Decision Records (ADRs)**](./architecture/adr/README.md):
+  - [ADR-0001: Dual Lock-Free Vyukov Ring Collector & Framed WAL](./architecture/adr/0001-lock-free-collector-and-wal.md)
+  - [ADR-0002: Three-Tier Deterministic Replay Proxy & Advisory-Locked Sealing](./architecture/adr/0002-tiered-deterministic-replay-proxy.md)
+  - [ADR-0003: PostgreSQL Step State Machine, Fencing Token CAS & Transactional Outbox](./architecture/adr/0003-pg-state-machine-fencing-and-outbox.md)
+  - [ADR-0004: Async Pull Inference Bus, Redis Lua Dual Buckets & 9:1 Fair Slots](./architecture/adr/0004-async-pull-inference-and-fair-scheduling.md)
+  - [ADR-0005: One-Shot Kubernetes Warm Pod Pool & Dual-Trigger KEDA Scaling](./architecture/adr/0005-oneshot-warm-pod-pool-and-keda.md)
+  - [ADR-0006: Paired 4-Metric Offline Gate & Fast/Slow Dual-Path Canary Rollback](./architecture/adr/0006-dual-path-canary-and-offline-gate.md)
+
+### 4. Reference
+
+*Information-oriented specifications for exact lookups.*
+
+- [**HTTP API Reference**](./reference/api.md) — Complete endpoints, headers, JSON schemas, and status codes for `gateway`, `replay-proxy`, `scheduler`, `canary-controller`, `mock-llm`, and `demo-tools`.
+- [**CLI & Binaries Reference**](./reference/cli.md) — All 9 Go service binaries under `cmd/`, Docker build arguments, `deploy/k8s/apply.py`, `bench/run.py`, and `bench/loadgen`.
+- [**Metrics & Observability Reference**](./reference/metrics.md) — Full Prometheus metrics catalog across all 7 scrape jobs, PromQL queries, and Grafana 15-panel dashboard breakdown.
+
+### 5. Benchmarks & Verification
+
+*Empirical evidence and reproducible stress/chaos validation.*
+
+- [**Benchmark & Chaos Verification Overview**](./benchmarks/overview.md) — `M0–M8` methodology, six-dimension KPI summary, 4 real bottlenecks discovered & resolved, known boundaries, and reproduction guide.
+- [**Raw Audited Verification Report (`M0–M8`)**](../bench/results/REPORT.md) — Direct artifact-linked report generated from full-scale runs.

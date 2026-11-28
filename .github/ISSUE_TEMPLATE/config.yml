@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Disclosure
+    url: https://github.com/Tsubaki-01/EvoHelix/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Documentation Portal
+    url: https://github.com/Tsubaki-01/EvoHelix/blob/main/docs/README.md
+    about: Check quickstart, configuration, troubleshooting, and architecture docs first.
