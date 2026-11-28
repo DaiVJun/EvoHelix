@@ -1,5 +1,11 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/banner-dark.jpg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/banner-light.jpg" />
+  <img src="./assets/banner-light.jpg" alt="EvoHelix — Distributed Agent Deterministic Replay & Self-Evolution Platform" width="100%" />
+</picture>
+
 # EvoHelix
 
 **High-Concurrency Distributed Agent Deterministic Replay & Self-Evolution Platform**

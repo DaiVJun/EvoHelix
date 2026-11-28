@@ -1,5 +1,11 @@
 <div align="center">
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/banner-dark.jpg" />
+  <source media="(prefers-color-scheme: light)" srcset="./assets/banner-light.jpg" />
+  <img src="./assets/banner-light.jpg" alt="EvoHelix — 高并发分布式 Agent 确定性流量回放与在线自进化平台" width="100%" />
+</picture>
+
 # EvoHelix
 
 **高并发分布式 Agent 确定性流量回放与在线自进化平台**
