@@ -1,0 +1,346 @@
+// Package sandbox manages a Kubernetes Warm Pod Pool backed by a SharedInformer
+// cache, optimistic-concurrency leasing, strict container hardening, and TTL reaping.
+package sandbox
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	"github.com/Tsubaki-01/EvoHelix/internal/platform"
+	"github.com/Tsubaki-01/EvoHelix/internal/scheduler"
+	"github.com/prometheus/client_golang/prometheus"
+	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+	listersv1 "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+const (
+	labelSelector = "app=evohelix-sandbox"
+	leaseTaskKey  = "evohelix.io/task"
+	leaseUntilKey = "evohelix.io/lease-until"
+)
+
+// Config holds explicit K8s sandbox pool settings.
+type Config struct {
+	Namespace string
+	Image     string
+	Mode      string // "warm" or "cold"
+	Capacity  int
+}
+
+func ConfigFromEnv() (Config, error) {
+	capacity, err := platform.EnvInt("SANDBOX_CAPACITY", 4)
+	if err != nil || capacity < 0 {
+		return Config{}, errors.New("SANDBOX_CAPACITY must be a nonnegative integer")
+	}
+	mode := platform.Env("SANDBOX_MODE", "warm")
+	if mode != "warm" && mode != "cold" {
+		return Config{}, errors.New("SANDBOX_MODE must be warm or cold")
+	}
+	return Config{
+		Namespace: platform.Env("SANDBOX_NAMESPACE", "evohelix-sandboxes"),
+		Image:     platform.Env("SANDBOX_IMAGE", "evohelix/sandbox:local"),
+		Mode:      mode,
+		Capacity:  capacity,
+	}, nil
+}
+
+// Pool coordinates single-use isolated sandbox Pods via a local Informer cache.
+type Pool struct {
+	clientset kubernetes.Interface
+	pods      corev1.PodInterface
+	lister    listersv1.PodNamespaceLister
+	restCfg   *rest.Config
+	restAPI   rest.Interface
+	cfg       Config
+
+	notify       chan struct{}
+	ready        atomic.Int64
+	start        atomic.Int64
+	leased       atomic.Int64
+	del          atomic.Int64
+	casConflicts atomic.Int64
+	acquireMS    *prometheus.HistogramVec
+}
+
+// Open connects to the in-cluster or default kubeconfig Kubernetes API.
+func Open(cfg Config) (*Pool, error) {
+	restCfg, err := rest.InClusterConfig()
+	if errors.Is(err, rest.ErrNotInCluster) {
+		restCfg, err = clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+			clientcmd.NewDefaultClientConfigLoadingRules(), nil,
+		).ClientConfig()
+	}
+	if err != nil {
+		return nil, err
+	}
+	clientset, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewPool(clientset, restCfg, clientset.CoreV1().RESTClient(), cfg), nil
+}
+
+// NewPool creates a Pool from an explicit Kubernetes client (real or fake).
+func NewPool(clientset kubernetes.Interface, restCfg *rest.Config, restAPI rest.Interface, cfg Config) *Pool {
+	if cfg.Mode == "" {
+		cfg.Mode = "warm"
+	}
+	return &Pool{
+		clientset: clientset,
+		pods:      clientset.CoreV1().Pods(cfg.Namespace),
+		restCfg:   restCfg,
+		restAPI:   restAPI,
+		cfg:       cfg,
+		notify:    make(chan struct{}, 1),
+		acquireMS: prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "evohelix_sandbox_acquire_ms", Help: "Sandbox acquisition and readiness latency in milliseconds.", Buckets: []float64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 20000}}, []string{"mode", "waited"}),
+	}
+}
+
+// Start launches the namespace/label-scoped SharedInformer and waits for initial cache sync.
+func (p *Pool) Start(ctx context.Context) error {
+	factory := informers.NewSharedInformerFactoryWithOptions(
+		p.clientset,
+		30*time.Second,
+		informers.WithNamespace(p.cfg.Namespace),
+		informers.WithTweakListOptions(func(opts *metav1.ListOptions) {
+			opts.LabelSelector = labelSelector
+		}),
+	)
+	informer := factory.Core().V1().Pods()
+	p.lister = informer.Lister().Pods(p.cfg.Namespace)
+
+	signal := func(_ any) {
+		select {
+		case p.notify <- struct{}{}:
+		default:
+		}
+	}
+	_, err := informer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    signal,
+		UpdateFunc: func(_, next any) { signal(next) },
+		DeleteFunc: signal,
+	})
+	if err != nil {
+		return err
+	}
+
+	factory.Start(ctx.Done())
+	if !cache.WaitForCacheSync(ctx.Done(), informer.Informer().HasSynced) {
+		return fmt.Errorf("sandbox informer cache sync failed: %w", ctx.Err())
+	}
+	return nil
+}
+
+func (p *Pool) listPods(ctx context.Context) ([]*v1.Pod, error) {
+	if p.lister != nil {
+		return p.lister.List(labels.Everything())
+	}
+	list, err := p.pods.List(ctx, metav1.ListOptions{LabelSelector: labelSelector})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*v1.Pod, len(list.Items))
+	for i := range list.Items {
+		out[i] = &list.Items[i]
+	}
+	return out, nil
+}
+
+func (p *Pool) buildPodSpec() *v1.Pod {
+	falseVal := false
+	trueVal := true
+	uid := int64(1000)
+	tmpLimit := resource.MustParse("64Mi")
+
+	return &v1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			GenerateName: "eval-",
+			Labels:       map[string]string{"app": "evohelix-sandbox"},
+		},
+		Spec: v1.PodSpec{
+			RestartPolicy:                v1.RestartPolicyNever,
+			AutomountServiceAccountToken: &falseVal,
+			SecurityContext: &v1.PodSecurityContext{
+				RunAsNonRoot: &trueVal,
+				RunAsUser:    &uid,
+				RunAsGroup:   &uid,
+				SeccompProfile: &v1.SeccompProfile{
+					Type: v1.SeccompProfileTypeRuntimeDefault,
+				},
+			},
+			Volumes: []v1.Volume{{
+				Name: "tmp",
+				VolumeSource: v1.VolumeSource{
+					EmptyDir: &v1.EmptyDirVolumeSource{SizeLimit: &tmpLimit},
+				},
+			}},
+			Containers: []v1.Container{{
+				Name:            "sandbox",
+				Image:           p.cfg.Image,
+				ImagePullPolicy: v1.PullIfNotPresent,
+				VolumeMounts:    []v1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}},
+				SecurityContext: &v1.SecurityContext{
+					AllowPrivilegeEscalation: &falseVal,
+					ReadOnlyRootFilesystem:   &trueVal,
+					Capabilities:             &v1.Capabilities{Drop: []v1.Capability{"ALL"}},
+				},
+			}},
+		},
+	}
+}
+
+func isPodReady(pod *v1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == v1.PodReady {
+			return cond.Status == v1.ConditionTrue
+		}
+	}
+	return false
+}
+
+func (p *Pool) deletePod(ctx context.Context, pod *v1.Pod) error {
+	zero := int64(0)
+	err := p.pods.Delete(ctx, pod.Name, metav1.DeleteOptions{
+		Preconditions:      &metav1.Preconditions{UID: &pod.UID},
+		GracePeriodSeconds: &zero,
+	})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// Reconcile sweeps terminated or TTL-expired pods and maintains warm idle capacity.
+func (p *Pool) Reconcile(ctx context.Context) error {
+	pods, err := p.listPods(ctx)
+	if err != nil {
+		return err
+	}
+
+	var ready, starting, leased, deleting int
+	now := time.Now()
+	for _, pod := range pods {
+		switch {
+		case pod.DeletionTimestamp != nil:
+			deleting++
+		case pod.Status.Phase == v1.PodSucceeded || pod.Status.Phase == v1.PodFailed:
+			if err := p.deletePod(ctx, pod); err != nil {
+				return err
+			}
+			deleting++
+		case pod.Annotations[leaseTaskKey] != "":
+			until, parseErr := time.Parse(time.RFC3339Nano, pod.Annotations[leaseUntilKey])
+			if parseErr == nil && now.Before(until) {
+				leased++
+				continue
+			}
+			if err := p.deletePod(ctx, pod); err != nil {
+				return err
+			}
+			deleting++
+			slog.Info("sandbox.lease_expired", "pod_uid", pod.UID, "task_id", pod.Annotations[leaseTaskKey])
+		case isPodReady(pod):
+			ready++
+		default:
+			starting++
+		}
+	}
+
+	if p.cfg.Mode != "cold" {
+		for ready+starting < p.cfg.Capacity {
+			if _, err := p.pods.Create(ctx, p.buildPodSpec(), metav1.CreateOptions{}); err != nil {
+				return err
+			}
+			starting++
+		}
+	}
+
+	p.ready.Store(int64(ready))
+	p.start.Store(int64(starting))
+	p.leased.Store(int64(leased))
+	p.del.Store(int64(deleting))
+	return nil
+}
+
+// RegisterMetrics exports sandbox pod state gauges to Prometheus.
+func (p *Pool) RegisterMetrics(reg prometheus.Registerer) {
+	reg.MustRegister(p.acquireMS, prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "evohelix_sandbox_cas_conflicts_total", Help: "Conflicts while claiming warm pods."}, func() float64 { return float64(p.casConflicts.Load()) }))
+	for state, counter := range map[string]*atomic.Int64{
+		"ready":    &p.ready,
+		"starting": &p.start,
+		"leased":   &p.leased,
+		"deleting": &p.del,
+	} {
+		s, c := state, counter
+		reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name:        "evohelix_sandbox_pods",
+			Help:        "Number of sandbox pods by lifecycle state.",
+			ConstLabels: prometheus.Labels{"state": s},
+		}, func() float64 { return float64(c.Load()) }))
+	}
+}
+
+func annotateLease(pod *v1.Pod, task scheduler.Task, until time.Time) {
+	if pod.Annotations == nil {
+		pod.Annotations = make(map[string]string, 4)
+	}
+	pod.Annotations[leaseTaskKey] = task.ID
+	pod.Annotations[leaseUntilKey] = until.UTC().Format(time.RFC3339Nano)
+	pod.Annotations["evohelix.io/attempt"] = strconv.FormatInt(task.Attempt, 10)
+	pod.Annotations["evohelix.io/step"] = strconv.Itoa(task.Step)
+}
+
+// acquireWarmPod claims one ready pod via resourceVersion optimistic-concurrency CAS.
+func (p *Pool) acquireWarmPod(ctx context.Context, task scheduler.Task, until time.Time) (*v1.Pod, bool, int, error) {
+	waited := false
+	conflicts := 0
+	for {
+		pods, err := p.listPods(ctx)
+		if err != nil {
+			return nil, waited, conflicts, err
+		}
+		for _, cached := range pods {
+			if cached.DeletionTimestamp != nil || cached.Annotations[leaseTaskKey] != "" || !isPodReady(cached) {
+				continue
+			}
+			candidate := cached.DeepCopy()
+			annotateLease(candidate, task, until)
+			won, err := p.pods.Update(ctx, candidate, metav1.UpdateOptions{})
+			if apierrors.IsConflict(err) {
+				p.casConflicts.Add(1)
+				conflicts++
+				continue
+			}
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return won, waited, conflicts, err
+		}
+
+		waited = true
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, true, conflicts, ctx.Err()
+		case <-p.notify:
+			timer.Stop()
+		case <-timer.C:
+		}
+	}
+}
