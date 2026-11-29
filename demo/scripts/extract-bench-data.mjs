@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { resolve, relative, join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const demo = fileURLToPath(new URL('../', import.meta.url));
 const repo = resolve(demo, '..');
 const results = join(repo, 'bench/results');
+const dest = join(demo, 'src/data/benchData.generated.json');
+const strict = process.argv.includes('--strict');
 const ids = {
   micro: 'm0-20261128-113826-ad9087',
   ceiling: 'm1-20261128-114508-084c30',
@@ -23,6 +25,23 @@ const ids = {
   transportBefore: 'm1-20261128-103102-baef7c',
   captureBefore: 'm2-20261128-111442-b3e527',
 };
+const requiredRawPaths = [
+  join(results, 'REPORT.md'),
+  join(repo, 'bench/scenarios/m8_otel_trace.py'),
+  ...Object.values(ids).map((id) => join(results, id)),
+];
+const missingRawPaths = requiredRawPaths.filter((p) => !existsSync(p));
+if (missingRawPaths.length > 0) {
+  if (!strict && existsSync(dest)) {
+    console.log(
+      `Raw bench/results runs not found locally (${missingRawPaths.length} missing); keeping committed snapshot at src/data/benchData.generated.json.`
+    );
+    process.exit(0);
+  }
+  throw new Error(
+    `Missing raw benchmark artifacts required for extraction (${missingRawPaths.length} missing, e.g. ${relative(repo, missingRawPaths[0])}). Run full-scale suites via "python bench/run.py --suite m0..m8" or use the committed snapshot without --strict.`
+  );
+}
 const audit = readFileSync(join(results, 'REPORT.md'), 'utf8');
 const runs = {};
 const reports = {};
@@ -476,7 +495,6 @@ const json =
     },
     2
   ) + '\n';
-const dest = join(demo, 'src/data/benchData.generated.json');
 mkdirSync(dirname(dest), { recursive: true });
 writeFileSync(dest, json);
 console.log(

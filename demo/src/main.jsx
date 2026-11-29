@@ -17,7 +17,7 @@ import Architecture from './views/Architecture';
 import Benchmarks from './views/Benchmarks';
 import Bottlenecks from './views/Bottlenecks';
 import Lineage from './views/Lineage';
-import helix from '../helix.svg';
+import helix from './assets/helix.svg';
 import './styles.css';
 
 const tabs = [

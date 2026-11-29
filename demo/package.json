@@ -5,9 +5,8 @@
   "type": "module",
   "scripts": {
     "extract": "node scripts/extract-bench-data.mjs",
-    "predev": "npm run extract",
+    "extract:strict": "node scripts/extract-bench-data.mjs --strict",
     "dev": "vite",
-    "prebuild": "npm run extract",
     "build": "vite build",
     "preview": "vite preview"
   },
