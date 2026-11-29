@@ -1,0 +1,16 @@
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.woff2 binary
+
+go.sum linguist-generated=true
+demo/package-lock.json linguist-generated=true
+demo/src/data/benchData.generated.json linguist-generated=true

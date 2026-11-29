@@ -72,16 +72,16 @@ cd EvoHelix
 docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml up -d --build
 ```
 
-> **Windows 用户提示：** Hyper-V / WinNAT 常占用 `8080–8089` 端口段。建议追加 `-f bench/compose.bench-ports.yml` 将宿主机端口映射到安全端口段 `28080–28089`（网关位于 `:28080`），容器内部网络端口保持不变：
+> **Windows 用户提示：** Hyper-V / WinNAT 常占用 `8080–8089` 端口段。建议追加 `-f deploy/compose.windows.yml` 将宿主机端口映射到安全端口段 `28080–28089`（网关位于 `:28080`），容器内部网络端口保持不变：
 >
 > ```powershell
-> docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f bench/compose.bench-ports.yml up -d --build
+> docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f deploy/compose.windows.yml up -d --build
 > ```
 
 ### 2. 发起一条带工具调用的 SSE 请求
 
 ```bash
-# 若使用 bench/compose.bench-ports.yml，请将 8080 替换为 28080
+# 若使用 deploy/compose.windows.yml，请将 8080 替换为 28080
 curl -N -X POST http://localhost:8080/v1/agent \
   -H "Content-Type: application/json" \
   -d '{

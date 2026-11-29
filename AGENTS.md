@@ -12,8 +12,8 @@ Go 1.22+ monorepo implementing a distributed AgentOps evaluation, deterministic 
 - `cmd/mock-llm`, `cmd/demo-tools`, `cmd/trace-ingester`: Controllable OpenAI-compatible mock (`FirstDelay + 2*ChunkDelay` for 3-chunk SSE), countable tool backend (`delay_ms`/`fail`/`size`, `GET /counts`), Kafka→ClickHouse batch ingester.
 
 ## Local Runtime & Ports (Already Verified — Do Not Re-Probe)
-- **Compose stack**: `docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f bench/compose.bench-ports.yml ...`
-- **Windows reserved port workaround**: `bench/compose.bench-ports.yml` overrides host ports to unreserved `28080-28089` while keeping internal container ports unchanged inside `evohelix_default`:
+- **Compose stack**: `docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f deploy/compose.windows.yml ...`
+- **Windows reserved port workaround**: `deploy/compose.windows.yml` overrides host ports to unreserved `28080-28089` while keeping internal container ports unchanged inside `evohelix_default`:
   - `gateway` `28080->8080`, `scheduler` `28081->8081`, `demo-tools` `28083->8083`, `replay-proxy` `28084->8084`, `model-consumer` `28087->8087`, `canary-controller` `28088->8088`, `gateway-b` `28089->8080`, `mock-llm` `18080->8080`.
   - Middleware: Postgres `15432` (`evohelix/evohelix/evohelix`), ClickHouse `8123` (`evohelix/evohelix-local`), Kafka `19092`, Redis `6379`, etcd `2379`, MinIO `9000` (`evohelix/evohelix-local`, bucket `evohelix`), Prometheus `9090` (1s scrape), Grafana `3000` (`admin/admin`).
 - **Cached offline images**: `alpine:3.22`, `rancher/k3s:v1.32.4-k3s1`, `ghcr.io/k3d-io/k3d-tools:5.8.3`, and all `evohelix/*:local` images.

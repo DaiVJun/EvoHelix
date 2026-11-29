@@ -72,16 +72,16 @@ cd EvoHelix
 docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml up -d --build
 ```
 
-> **Windows users:** Hyper-V / WinNAT often reserves ports in `8080–8089`. Add `-f bench/compose.bench-ports.yml` to map services onto `28080–28089` (gateway on `:28080`) while keeping internal container ports unchanged:
+> **Windows users:** Hyper-V / WinNAT often reserves ports in `8080–8089`. Add `-f deploy/compose.windows.yml` to map services onto `28080–28089` (gateway on `:28080`) while keeping internal container ports unchanged:
 >
 > ```powershell
-> docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f bench/compose.bench-ports.yml up -d --build
+> docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f deploy/compose.windows.yml up -d --build
 > ```
 
 ### 2. Send a Streaming Agent Request
 
 ```bash
-# Replace 8080 with 28080 if using bench/compose.bench-ports.yml
+# Replace 8080 with 28080 if using deploy/compose.windows.yml
 curl -N -X POST http://localhost:8080/v1/agent \
   -H "Content-Type: application/json" \
   -d '{

@@ -36,3 +36,16 @@ go.work.sum
 # Local service state and Python experiment caches
 /var/
 __pycache__/
+*.py[cod]
+
+# Private local planning notes
+.secrets/
+
+# Benchmark compiled binaries and raw run artifacts (keep REPORT.md tracked)
+bench/.bin/
+bench/results/*/
+
+# Static demo frontend build artifacts
+demo/node_modules/
+demo/dist/
+demo/.vite/

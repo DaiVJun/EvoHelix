@@ -52,7 +52,7 @@ Start the local Compose stack:
 docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml up -d --build
 
 # Windows (avoids WinNAT reserved ports 8080-8089)
-docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f bench/compose.bench-ports.yml up -d --build
+docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml -f deploy/compose.windows.yml up -d --build
 ```
 
 Run the relevant benchmark/chaos suite (use `--quick` for fast local iteration; full-scale runs are required before updating published metrics):
