@@ -37,13 +37,13 @@ Default host ports: `gateway=8080`, `scheduler=8081`, `demo-tools=8083`, `replay
 
 ### Windows (WSL2 / Docker Desktop)
 
-Windows Hyper-V / WinNAT commonly reserves TCP ports inside `8080–8089`. Add `-f bench/compose.bench-ports.yml` to remap host ports to `28080–28089` while keeping internal container ports unchanged inside `evohelix_default`:
+Windows Hyper-V / WinNAT commonly reserves TCP ports inside `8080–8089`. Add `-f deploy/compose.windows.yml` to remap host ports to `28080–28089` while keeping internal container ports unchanged inside `evohelix_default`:
 
 ```powershell
 docker compose -p evohelix `
   -f deploy/docker-compose.yml `
   -f deploy/apps.yml `
-  -f bench/compose.bench-ports.yml up -d --build
+  -f deploy/compose.windows.yml up -d --build
 ```
 
 Verify that all core services are running and init jobs exited cleanly:
@@ -62,7 +62,7 @@ export TOOLS=http://localhost:8083
 export PROXY=http://localhost:8084
 export CANARY=http://localhost:8088
 
-# Windows (with bench/compose.bench-ports.yml): use 28080, 28081, 28083, 28084, 28088
+# Windows (with deploy/compose.windows.yml): use 28080, 28081, 28083, 28084, 28088
 ```
 
 ---

@@ -1,0 +1,15 @@
+services:
+  gateway:
+    ports: !override ["28080:8080"]
+  scheduler:
+    ports: !override ["28081:8081"]
+  demo-tools:
+    ports: !override ["28083:8083"]
+  replay-proxy:
+    ports: !override ["28084:8084"]
+  model-consumer:
+    ports: !override ["28087:8087"]
+  canary-controller:
+    ports: !override ["28088:8088"]
+  gateway-b:
+    ports: !override ["28089:8080"]

@@ -10,13 +10,13 @@ This guide covers common local, integration, and production issues in **EvoHelix
 
 **Cause:** Windows Hyper-V / WinNAT dynamically reserves ephemeral port ranges that frequently overlap `8080–8089`.
 
-**Resolution:** Include `bench/compose.bench-ports.yml` to remap host ports to `28080–28089` while keeping internal container ports unchanged inside `evohelix_default`:
+**Resolution:** Include `deploy/compose.windows.yml` to remap host ports to `28080–28089` while keeping internal container ports unchanged inside `evohelix_default`:
 
 ```powershell
 docker compose -p evohelix `
   -f deploy/docker-compose.yml `
   -f deploy/apps.yml `
-  -f bench/compose.bench-ports.yml up -d --build
+  -f deploy/compose.windows.yml up -d --build
 ```
 
 ---

@@ -4,7 +4,7 @@ This reference documents every HTTP endpoint exposed by EvoHelix services, verif
 
 ## Default Ports Overview
 
-| Service | Container Port | Host Port (Default) | Host Port (`bench/compose.bench-ports.yml`) |
+| Service | Container Port | Host Port (Default) | Host Port (`deploy/compose.windows.yml`) |
 | :--- | :---: | :---: | :---: |
 | `gateway` | `8080` | `8080` | `28080` |
 | `gateway-b` | `8080` | `8089` | `28089` |

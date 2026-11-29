@@ -78,7 +78,7 @@ Running full-scale stress suites uncovered four genuine production bottlenecks, 
 ## 5. Reproducing the Suites
 
 ```bash
-# 1. Start the full stack (add -f bench/compose.bench-ports.yml on Windows)
+# 1. Start the full stack (add -f deploy/compose.windows.yml on Windows)
 docker compose -p evohelix -f deploy/docker-compose.yml -f deploy/apps.yml up -d --build
 
 # 2. Verify Go unit tests
